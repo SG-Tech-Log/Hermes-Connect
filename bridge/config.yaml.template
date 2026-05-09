@@ -1,0 +1,15 @@
+# Hermes Connect Bridge Configuration
+# Copy this to config.yaml and set your values
+
+# Authentication key - mobile app sends this in X-Auth-Key header
+auth_key: "your-secure-key-here"
+
+# Hermes CLI command (usually just "hermes")
+hermes_cmd: "hermes"
+
+# Server settings
+host: "0.0.0.0"
+port: 8000
+
+# Session timeout in seconds (default: 1 hour)
+session_timeout: 3600

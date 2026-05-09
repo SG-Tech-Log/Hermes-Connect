@@ -1,212 +1,125 @@
+#!/usr/bin/env python3
+"""
+Hermes Connect - FastAPI Bridge v2
+Correctly invokes hermes chat -q with --quiet --yolo flags
+"""
+
 import os
-import yaml
-import json
-import uuid
-import asyncio
 import subprocess
+import time
+import uuid
 from datetime import datetime
-from typing import Optional, List, Dict
-from fastapi import FastAPI, HTTPException, Header, Request
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+import uvicorn
 
-# ── Load Config ─────────────────────────────────────────────────────────────
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
-with open(CONFIG_PATH, "r") as f:
-    config = yaml.safe_load(f)
+# ── Config ──────────────────────────────────────────────────────────
+AUTH_KEY = os.getenv("HERMES_BRIDGE_KEY", "change-me-in-production")
+HERMES_BIN = os.getenv("HERMES_BIN", "/root/.hermes/hermes-agent/venv/bin/hermes")
+PORT = int(os.getenv("PORT", "8001"))
+HOST = os.getenv("HOST", "0.0.0.0")
 
-AUTH_KEY = config.get("auth_key", "default-key")
-PORT = config.get("port", 8000)
-HOST = config.get("host", "0.0.0.0")
-HERMES_PATH = config.get("hermes_path", "hermes")
-MAX_RESPONSE_TIME = config.get("max_response_time", 120)
+# ── Stores ──────────────────────────────────────────────────────────
+sessions: Dict[str, dict] = {}
+history: Dict[str, List[dict]] = {}
 
-# ── In-Memory Session Store ─────────────────────────────────────────────────
-# Note: For production, use Redis or SQLite. This is simple per-server storage.
-sessions: Dict[str, Dict] = {}
-
-# ── FastAPI App ─────────────────────────────────────────────────────────────
-app = FastAPI(title="Hermes Bridge", version="1.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# ── Models ──────────────────────────────────────────────────────────────────
-class ChatRequest(BaseModel):
-    message: str
+# ── Models ──────────────────────────────────────────────────────────
+class ChatReq(BaseModel):
+    message: str = Field(..., min_length=1, max_length=10000)
     session_id: Optional[str] = None
-    session_name: Optional[str] = None
 
-class ServerInfo(BaseModel):
+class ChatResp(BaseModel):
+    session_id: str
+    response: str
+    timestamp: str
+
+class SessionInfo(BaseModel):
+    session_id: str
     name: str
-    url: str
-    status: str
-    version: str = "1.0.0"
+    created_at: str
+    last_active: str
+    message_count: int
 
-# ── Auth Helper ─────────────────────────────────────────────────────────────
-def verify_auth(x_auth_key: Optional[str] = Header(None)):
-    if not x_auth_key or x_auth_key != AUTH_KEY:
-        raise HTTPException(status_code=401, detail="Invalid or missing auth key")
-    return True
+# ── App ─────────────────────────────────────────────────────────────
+app = FastAPI(title="Hermes Connect", version="2.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+START = time.time()
 
-# ── Endpoints ───────────────────────────────────────────────────────────────
+def verify(key: Optional[str] = Header(None, alias="X-Auth-Key")):
+    if not key or key != AUTH_KEY:
+        raise HTTPException(status_code=403, detail="Invalid auth key")
+    return key
+
+def run_hermes(msg: str) -> str:
+    cmd = [HERMES_BIN, "chat", "-q", msg, "--yolo", "--quiet"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(Path.home()))
+        return r.stdout.strip() or r.stderr.strip() or "(empty)"
+    except subprocess.TimeoutExpired:
+        return "(timeout)"
+    except Exception as e:
+        return f"(error: {e})"
 
 @app.get("/health")
-async def health():
-    """Health check + server info."""
-    hermes_installed = False
+def health():
+    ver = "unknown"
     try:
-        result = subprocess.run(
-            [HERMES_PATH, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        hermes_installed = result.returncode == 0
-    except:
-        pass
+        v = subprocess.run([HERMES_BIN, "--version"], capture_output=True, text=True, timeout=5)
+        ver = v.stdout.strip()[:50] if v.returncode == 0 else "not found"
+    except: pass
+    return {"status": "ok", "hermes": ver, "sessions": len(sessions), "uptime": int(time.time()-START)}
 
-    return {
-        "status": "ok",
-        "hermes_installed": hermes_installed,
-        "version": "1.0.0",
-        "timestamp": datetime.utcnow().isoformat()
-    }
-
-@app.post("/chat")
-async def chat(req: ChatRequest, x_auth_key: Optional[str] = Header(None)):
-    """Send a message to Hermes and get response."""
-    verify_auth(x_auth_key)
-
-    # Create or resume session
-    session_id = req.session_id or str(uuid.uuid4())
-    if session_id not in sessions:
-        sessions[session_id] = {
-            "id": session_id,
-            "name": req.session_name or f"Session {len(sessions) + 1}",
-            "created_at": datetime.utcnow().isoformat(),
-            "messages": []
-        }
-
-    session = sessions[session_id]
-
-    # Add user message
-    user_msg = {
-        "role": "user",
-        "content": req.message,
-        "timestamp": datetime.utcnow().isoformat()
-    }
-    session["messages"].append(user_msg)
-
-    # Build conversation history for Hermes context
-    history_text = ""
-    for msg in session["messages"][-10:]:  # Last 10 messages for context
-        prefix = "User: " if msg["role"] == "user" else "Assistant: "
-        history_text += f"{prefix}{msg['content']}\n"
-
-    # Spawn Hermes process
-    full_prompt = f"{history_text}User: {req.message}\n"
-
-    try:
-        proc = subprocess.Popen(
-            [HERMES_PATH, "chat", "-q", full_prompt],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env={**os.environ, "HERMES_HOME": os.path.expanduser("~/.hermes")}
-        )
-
-        stdout, stderr = proc.communicate(timeout=MAX_RESPONSE_TIME)
-
-        if proc.returncode != 0:
-            response_text = f"[Hermes Error] {stderr or 'Unknown error'}"
-        else:
-            response_text = stdout.strip()
-
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        response_text = "[Timeout] Hermes took too long to respond."
-    except Exception as e:
-        response_text = f"[Bridge Error] {str(e)}"
-
-    # Add assistant message
-    assistant_msg = {
-        "role": "assistant",
-        "content": response_text,
-        "timestamp": datetime.utcnow().isoformat()
-    }
-    session["messages"].append(assistant_msg)
-
-    return {
-        "session_id": session_id,
-        "session_name": session["name"],
-        "response": response_text,
-        "timestamp": assistant_msg["timestamp"]
-    }
+@app.post("/session/new")
+def new_session(name: str = "New Chat", auth=Header(..., alias="X-Auth-Key")):
+    verify(auth)
+    sid = str(uuid.uuid4())
+    now = datetime.utcnow().isoformat()
+    sessions[sid] = {"sid": sid, "name": name, "created": now, "active": now}
+    history[sid] = []
+    return {"session_id": sid, "name": name, "created_at": now, "last_active": now, "message_count": 0}
 
 @app.get("/sessions")
-async def list_sessions(x_auth_key: Optional[str] = Header(None)):
-    """List all sessions for this server."""
-    verify_auth(x_auth_key)
-    return {
-        "sessions": [
-            {
-                "id": s["id"],
-                "name": s["name"],
-                "created_at": s["created_at"],
-                "message_count": len(s["messages"])
-            }
-            for s in sessions.values()
-        ]
-    }
+def list_sessions(auth=Header(..., alias="X-Auth-Key")):
+    verify(auth)
+    return [{"session_id": s["sid"], "name": s["name"], "created_at": s["created"], 
+             "last_active": s["active"], "message_count": len(history.get(s["sid"], []))}
+            for s in sorted(sessions.values(), key=lambda x: x["active"], reverse=True)]
 
-@app.get("/sessions/{session_id}")
-async def get_session(session_id: str, x_auth_key: Optional[str] = Header(None)):
-    """Get full session with message history."""
-    verify_auth(x_auth_key)
-    if session_id not in sessions:
+@app.post("/chat")
+def chat(req: ChatReq, auth=Header(..., alias="X-Auth-Key")):
+    verify(auth)
+    sid = req.session_id or str(uuid.uuid4())
+    if sid not in sessions:
+        now = datetime.utcnow().isoformat()
+        sessions[sid] = {"sid": sid, "name": "New Chat", "created": now, "active": now}
+        history[sid] = []
+    
+    history[sid].append({"role": "user", "content": req.message, "time": datetime.utcnow().isoformat()})
+    resp = run_hermes(req.message)
+    history[sid].append({"role": "assistant", "content": resp, "time": datetime.utcnow().isoformat()})
+    sessions[sid]["active"] = datetime.utcnow().isoformat()
+    
+    return {"session_id": sid, "response": resp, "timestamp": datetime.utcnow().isoformat()}
+
+@app.get("/history/{sid}")
+def get_history(sid: str, auth=Header(..., alias="X-Auth-Key")):
+    verify(auth)
+    if sid not in history:
         raise HTTPException(status_code=404, detail="Session not found")
-    return sessions[session_id]
+    return {"session_id": sid, "messages": history[sid], "info": sessions.get(sid, {})}
 
-@app.post("/sessions/{session_id}/rename")
-async def rename_session(session_id: str, name: str, x_auth_key: Optional[str] = Header(None)):
-    """Rename a session."""
-    verify_auth(x_auth_key)
-    if session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-    sessions[session_id]["name"] = name
-    return {"id": session_id, "name": name}
-
-@app.delete("/sessions/{session_id}")
-async def delete_session(session_id: str, x_auth_key: Optional[str] = Header(None)):
-    """Delete a session."""
-    verify_auth(x_auth_key)
-    if session_id in sessions:
-        del sessions[session_id]
+@app.delete("/session/{sid}")
+def del_session(sid: str, auth=Header(..., alias="X-Auth-Key")):
+    verify(auth)
+    sessions.pop(sid, None)
+    history.pop(sid, None)
     return {"deleted": True}
 
-@app.post("/sessions/new")
-async def new_session(name: Optional[str] = None, x_auth_key: Optional[str] = Header(None)):
-    """Create a new empty session."""
-    verify_auth(x_auth_key)
-    session_id = str(uuid.uuid4())
-    sessions[session_id] = {
-        "id": session_id,
-        "name": name or f"Session {len(sessions) + 1}",
-        "created_at": datetime.utcnow().isoformat(),
-        "messages": []
-    }
-    return {"id": session_id, "name": sessions[session_id]["name"]}
-
-# ── Run ────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    import uvicorn
-    print(f"🚀 Hermes Bridge starting on http://{HOST}:{PORT}")
-    print(f"🔑 Auth Key: {AUTH_KEY}")
-    print(f"🤖 Hermes Path: {HERMES_PATH}")
+    print(f"🚀 Hermes Connect Bridge on {HOST}:{PORT}")
+    print(f"🔑 Auth: {AUTH_KEY[:8]}...")
     uvicorn.run(app, host=HOST, port=PORT)
