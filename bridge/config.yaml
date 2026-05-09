@@ -1,0 +1,5 @@
+auth_key: "hermes-connect-default-key-change-me"
+port: 8000
+host: "0.0.0.0"
+hermes_path: "hermes"
+max_response_time: 120
