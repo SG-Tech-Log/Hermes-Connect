@@ -16,12 +16,19 @@ from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
+import yaml
 
 # ── Config ──────────────────────────────────────────────────────────
-AUTH_KEY = os.getenv("HERMES_BRIDGE_KEY", "change-me-in-production")
-HERMES_BIN = os.getenv("HERMES_BIN", "/root/.hermes/hermes-agent/venv/bin/hermes")
-PORT = int(os.getenv("PORT", "8001"))
-HOST = os.getenv("HOST", "0.0.0.0")
+_CFG_PATH = Path(__file__).parent / "config.yaml"
+_cfg = {}
+if _CFG_PATH.exists():
+    with open(_CFG_PATH) as f:
+        _cfg = yaml.safe_load(f) or {}
+
+AUTH_KEY = os.getenv("HERMES_BRIDGE_KEY", _cfg.get("auth_key", "change-me-in-production"))
+HERMES_BIN = os.getenv("HERMES_BIN", _cfg.get("hermes_path", _cfg.get("hermes_cmd", "hermes")))
+PORT = int(os.getenv("PORT", str(_cfg.get("port", 8001))))
+HOST = os.getenv("HOST", _cfg.get("host", "0.0.0.0"))
 
 # ── Stores ──────────────────────────────────────────────────────────
 sessions: Dict[str, dict] = {}

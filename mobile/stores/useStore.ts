@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 
 export interface Server {
   id: string;
@@ -39,6 +39,8 @@ interface AppState {
   addMessage: (sessionId: string, message: Message) => void;
   setCurrentServer: (id: string | null) => void;
   setCurrentSession: (id: string | null) => void;
+  getServerById: (id: string) => Server | undefined;
+  getSessionById: (id: string) => Session | undefined;
 }
 
 export const useStore = create<AppState>()(
@@ -50,7 +52,7 @@ export const useStore = create<AppState>()(
       currentSessionId: null,
       
       addServer: (server) => {
-        const id = Math.random().toString(36).slice(2);
+        const id = Math.random().toString(36).slice(2, 10);
         set({ servers: [...get().servers, { ...server, id, status: 'checking' }] });
       },
       removeServer: (id) => {
@@ -64,7 +66,7 @@ export const useStore = create<AppState>()(
       },
       
       addSession: (serverId, name) => {
-        const id = Math.random().toString(36).slice(2);
+        const id = Math.random().toString(36).slice(2, 10);
         const session: Session = {
           id,
           serverId,
@@ -90,7 +92,9 @@ export const useStore = create<AppState>()(
       },
       setCurrentServer: (id) => set({ currentServerId: id }),
       setCurrentSession: (id) => set({ currentSessionId: id }),
+      getServerById: (id) => get().servers.find(s => s.id === id),
+      getSessionById: (id) => get().sessions.find(s => s.id === id),
     }),
-    { name: 'hermes-connect-storage' }
+    { name: 'hermes-connect-storage', storage: createJSONStorage(() => localStorage) }
   )
 );

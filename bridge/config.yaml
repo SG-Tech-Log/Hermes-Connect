@@ -1,5 +1,5 @@
-auth_key: "hermes-connect-default-key-change-me"
-port: 8000
+auth_key: "2086e7c02c4f53fe16300b8da6ae70b9"
+port: 8001
 host: "0.0.0.0"
-hermes_path: "hermes"
-max_response_time: 120
+hermes_path: "/root/.hermes/hermes-agent/venv/bin/hermes"
+max_response_time: 300

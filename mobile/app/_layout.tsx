@@ -1,11 +1,18 @@
 import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { View } from 'react-native';
 
 export default function Layout() {
   return (
-    <Stack screenOptions={{ headerStyle: { backgroundColor: '#0A0A0C' }, headerTintColor: '#FFFFFF' }}>
-      <Stack.Screen name="index" options={{ title: 'Hermes Connect' }} />
-      <Stack.Screen name="chat" options={{ title: 'Terminal' }} />
-      <Stack.Screen name="servers" options={{ title: 'Servers' }} />
-    </Stack>
+    <View style={{ flex: 1, backgroundColor: '#09090B' }}>
+      <StatusBar style="light" />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: '#09090B' },
+          animation: 'slide_from_right',
+        }}
+      />
+    </View>
   );
 }

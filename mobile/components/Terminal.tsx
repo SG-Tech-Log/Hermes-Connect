@@ -9,8 +9,7 @@ export default function Terminal({ messages }: TerminalProps) {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {messages.map((msg, i) => (
-        <View key={i} style={styles.line}>
-          <Text style={styles.prompt}>{msg.role === 'user' ? '➜' : '◆'}</Text>
+        <View key={i} style={[styles.line, msg.role === 'user' ? styles.userLine : styles.assistantLine]}>
           <Text style={[styles.text, msg.role === 'user' ? styles.userText : styles.assistantText]}>
             {msg.content}
           </Text>
@@ -21,11 +20,12 @@ export default function Terminal({ messages }: TerminalProps) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0A0A0C' },
-  content: { padding: 12 },
-  line: { flexDirection: 'row', marginBottom: 8 },
-  prompt: { color: '#32D74B', marginRight: 8, fontFamily: 'monospace', fontSize: 13 },
-  text: { color: '#FFFFFF', fontFamily: 'monospace', fontSize: 13, flex: 1, lineHeight: 18 },
+  container: { flex: 1, backgroundColor: '#09090B' },
+  content: { padding: 16 },
+  line: { maxWidth: '82%', borderRadius: 18, paddingHorizontal: 16, paddingVertical: 10, marginBottom: 8 },
+  userLine: { backgroundColor: '#2563EB', alignSelf: 'flex-end', borderBottomRightRadius: 4 },
+  assistantLine: { backgroundColor: '#1E1E22', alignSelf: 'flex-start', borderBottomLeftRadius: 4, borderWidth: 1, borderColor: '#27272A' },
+  text: { fontSize: 15, lineHeight: 21 },
   userText: { color: '#FFFFFF' },
-  assistantText: { color: '#8E8E93' },
+  assistantText: { color: '#D4D4D8' },
 });
